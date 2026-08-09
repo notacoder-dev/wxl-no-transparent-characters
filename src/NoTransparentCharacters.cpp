@@ -1,4 +1,4 @@
-// wxl-no-transparent-characters: neutralize close-camera instance fade on the local player.
+// wxl-no-transparent-characters: undo close-camera fade only; keep ghost/stealth/etc.
 // Copyright (C) 2026 WarcraftXL
 //
 // This program is free software: you can redistribute it and/or modify
@@ -14,6 +14,8 @@
 #include "wxl/EventScript.hpp"
 #include "wxl/PluginApi.h"
 
+#include <cmath>
+
 namespace
 {
     namespace ev = wxl::events;
@@ -21,18 +23,18 @@ namespace
     namespace unit = wxl::game::unit;
     namespace world = wxl::game::world;
 
-    // ADT/WMO static doodads — never the player body tree.
     constexpr unsigned kOwnerFlagDoodad = 0x20u;
-    // Squared camera distance (game units). Close-cam fade only matters inside this band.
+    // Only adjust draws while this close to the camera.
     constexpr float kCloseCamDistSq = 64.0f; // 8 yd
-    constexpr float kMinInstanceAlpha = 0.05f;
-    constexpr float kOpaqueInstanceAlpha = 0.999f;
 
     using SetupMaterialFn = void(__fastcall*)(void* renderCtx, void* edx);
     SetupMaterialFn g_origSetupMaterial = nullptr;
 
-    // Body M2Instance* for the active player (refreshed on OnUpdate).
     void* g_localRoot = nullptr;
+    // Intentional instance opacity (ghost / stealth / shadowmeld). Updated whenever we are
+    // outside the close-cam band, or when opacity drops without the camera zooming in.
+    float g_baselineInstAlpha = 1.0f;
+    float g_lastDistSq = 1.0e9f;
 
     void* LocalPlayerBodyModel()
     {
@@ -62,8 +64,32 @@ namespace
         return false;
     }
 
-    // Strip instance-global fade from element alpha so SetupMaterial pushes full opacity for the
-    // local player's close-cam fade only. Leaves blend mode, texture alpha, and color/weight tracks.
+    void RefreshBaseline(const m2off::M2Instance* body)
+    {
+        if (!body)
+            return;
+
+        const float a = body->alphaBase * body->alphaStage;
+        const float d = body->viewDistSq;
+
+        if (d >= kCloseCamDistSq)
+        {
+            // Outside the fix band: current opacity is the intentional baseline
+            // (includes Shadowmeld / stealth / ghost at normal zoom).
+            g_baselineInstAlpha = a;
+        }
+        else if (a + 0.02f < g_baselineInstAlpha && d + 2.0f >= g_lastDistSq)
+        {
+            // Inside the fix band: opacity fell but the camera is not zooming in
+            // (Shadowmeld/stealth activated while already zoomed). Adopt it.
+            g_baselineInstAlpha = a;
+        }
+
+        g_lastDistSq = d;
+    }
+
+    // Scale element alpha by (baseline / currentInstanceAlpha) so only the extra fade from
+    // zooming in is removed. Ghost/stealth baked into the far-camera baseline is preserved.
     void __fastcall HkSetupMaterial(void* renderCtx, void* edx)
     {
         if (renderCtx && g_localRoot)
@@ -79,10 +105,11 @@ namespace
                 && InLocalPlayerTree(inst))
             {
                 const float instA = inst->alphaBase * inst->alphaStage;
-                if (instA > kMinInstanceAlpha && instA < kOpaqueInstanceAlpha)
+                const float base = g_baselineInstAlpha;
+                if (base > 1e-4f && instA > 1e-4f && instA < base * 0.999f)
                 {
                     float* elementAlpha = reinterpret_cast<float*>(elem + m2off::kOffElementAlpha);
-                    float restored = *elementAlpha / instA;
+                    float restored = *elementAlpha * (base / instA);
                     if (restored > 1.0f)
                         restored = 1.0f;
                     *elementAlpha = restored;
@@ -106,11 +133,15 @@ namespace
         void OnUpdate(const ev::UpdateArgs&)
         {
             g_localRoot = LocalPlayerBodyModel();
+            if (g_localRoot)
+                RefreshBaseline(static_cast<const m2off::M2Instance*>(g_localRoot));
         }
 
         void OnWorldLeave(const ev::WorldLeaveArgs&)
         {
             g_localRoot = nullptr;
+            g_baselineInstAlpha = 1.0f;
+            g_lastDistSq = 1.0e9f;
         }
     };
 }
@@ -134,6 +165,6 @@ bool InstallNoTransparentCharacters(const WXL_Api* api)
     }
 
     api->Log(WXL_LOG_INFO, "wxl-no-transparent-characters",
-             "close-camera fade neutralized via M2.SetupMaterial (local player tree only)");
+             "close-cam fade only (preserves far-camera baseline opacity)");
     return true;
 }
