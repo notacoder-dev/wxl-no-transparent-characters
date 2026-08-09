@@ -3,7 +3,7 @@
 
   "extension": {
     "id": "wxl-no-transparent-characters",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "abi": "1.1",
     "entry": "wxl-no-transparent-characters.dll",
     "assets": [],

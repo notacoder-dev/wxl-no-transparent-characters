@@ -38,20 +38,42 @@ namespace
     public:
         NoTransparentCharacters()
         {
+            on<&NoTransparentCharacters::OnWorldRenderEnd>(ev::Event::OnWorldRenderEnd);
+            on<&NoTransparentCharacters::OnUpdate>(ev::Event::OnUpdate);
             on<&NoTransparentCharacters::OnM2Batch>(ev::Event::OnM2BatchDraw);
         }
 
     private:
+        // World M2 batches run before OnWorldRenderEnd in the same frame. Arm from the previous
+        // frame's world finalize so glue-only frames (login / character select after logout) stay
+        // off even when CurrentMapId is still set.
+        bool worldDrawArmed_ = false;
+        bool sawWorldRender_ = false;
+
+        void OnWorldRenderEnd(const ev::WorldRenderEndArgs&)
+        {
+            sawWorldRender_ = true;
+        }
+
+        void OnUpdate(const ev::UpdateArgs&)
+        {
+            worldDrawArmed_ = sawWorldRender_;
+            sawWorldRender_ = false;
+        }
+
         // OnM2BatchDraw fires after the native draw with buffers still bound, so a subscriber can
         // re-issue the batch. The close-camera fade is normal src-alpha blending on live units;
         // redrawing that batch opaque keeps the silhouette solid.
-        //
-        // Glue (login / character select) still publishes OnM2BatchDraw for its ModelFFX scene, and
-        // those instances are not doodad-flagged. CurrentMapId is -1 with no world loaded - skip
-        // entirely there so ice/sky/Stormwind keep real transparency.
         void OnM2Batch(const ev::M2BatchDrawArgs& args)
         {
-            if (wxl::game::world::CurrentMapId() < 0)
+            // No controlling player => login / character select / loading teardown. Map id alone is
+            // not enough: after logout it can stay non-negative while glue is showing again.
+            if (wxl::game::world::ActivePlayerGuid() == 0ull)
+                return;
+
+            // Glue frames do not run world finalize. After logout the player GUID clears, but even
+            // if it lagged a frame this keeps ModelFFX batches from being forced opaque.
+            if (!worldDrawArmed_)
                 return;
 
             gx::Device9 dev(args.device);
