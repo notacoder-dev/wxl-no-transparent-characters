@@ -17,16 +17,21 @@
 #include "NoTransparentCharacters.hpp"
 
 #include "game/Gx.hpp"
+#include "game/World.hpp"
+#include "offsets/game/M2.hpp"
 #include "wxl/EventScript.hpp"
 
 namespace
 {
     namespace ev = wxl::events;
     namespace gx = wxl::game::gx;
+    namespace m2off = wxl::offsets::game::m2;
 
     // D3DRS_TEXTUREFACTOR - not in gx::rs; public D3D9 constant.
     constexpr unsigned kTextureFactor = 60;
     constexpr unsigned kOpaqueWhite = 0xFFFFFFFFu;
+    // ADT/WMO-placed static doodads only (never units/mounts/UI). See M2Instance::ownerFlags.
+    constexpr unsigned kOwnerFlagDoodad = 0x20u;
 
     class NoTransparentCharacters final : public wxl::ext::EventScript
     {
@@ -38,13 +43,23 @@ namespace
 
     private:
         // OnM2BatchDraw fires after the native draw with buffers still bound, so a subscriber can
-        // re-issue the batch. The close-camera fade is normal src-alpha blending; redrawing the same
-        // batch opaque on top keeps the silhouette solid without touching UI character previews that
-        // never leave that blend mode armed.
+        // re-issue the batch. The close-camera fade is normal src-alpha blending on live units;
+        // redrawing that batch opaque keeps the silhouette solid.
+        //
+        // Glue (login / character select) still publishes OnM2BatchDraw for its ModelFFX scene, and
+        // those instances are not doodad-flagged. CurrentMapId is -1 with no world loaded - skip
+        // entirely there so ice/sky/Stormwind keep real transparency.
         void OnM2Batch(const ev::M2BatchDrawArgs& args)
         {
+            if (wxl::game::world::CurrentMapId() < 0)
+                return;
+
             gx::Device9 dev(args.device);
-            if (!dev || args.primCount == 0)
+            if (!dev || !args.model || args.primCount == 0)
+                return;
+
+            const auto* inst = static_cast<const m2off::M2Instance*>(args.model);
+            if ((inst->ownerFlags & kOwnerFlagDoodad) != 0)
                 return;
 
             const unsigned alphaBlend = dev.GetRenderState(gx::rs::kAlphaBlend);
