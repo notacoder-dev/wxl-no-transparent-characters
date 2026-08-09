@@ -5,14 +5,6 @@
 // it under the terms of the GNU General Public License as published by
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
-//
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-// GNU General Public License for more details.
-//
-// You should have received a copy of the GNU General Public License
-// along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 #include "NoTransparentCharacters.hpp"
 
@@ -32,6 +24,8 @@ namespace
     constexpr unsigned kOpaqueWhite = 0xFFFFFFFFu;
     // ADT/WMO-placed static doodads only (never units/mounts/UI). See M2Instance::ownerFlags.
     constexpr unsigned kOwnerFlagDoodad = 0x20u;
+    // Model alpha at or above this is treated as "not distance-faded".
+    constexpr float kOpaqueModelAlpha = 0.999f;
 
     class NoTransparentCharacters final : public wxl::ext::EventScript
     {
@@ -45,8 +39,7 @@ namespace
 
     private:
         // World M2 batches run before OnWorldRenderEnd in the same frame. Arm from the previous
-        // frame's world finalize so glue-only frames (login / character select after logout) stay
-        // off even when CurrentMapId is still set.
+        // frame's world finalize so glue-only frames stay off even when CurrentMapId is still set.
         bool worldDrawArmed_ = false;
         bool sawWorldRender_ = false;
 
@@ -61,18 +54,13 @@ namespace
             sawWorldRender_ = false;
         }
 
-        // OnM2BatchDraw fires after the native draw with buffers still bound, so a subscriber can
-        // re-issue the batch. The close-camera fade is normal src-alpha blending on live units;
-        // redrawing that batch opaque keeps the silhouette solid.
+        // OnM2BatchDraw fires after the native draw with buffers still bound. Only re-issue opaque
+        // when the close-camera / distance fade is actually reducing opacity. Sky clouds and other
+        // intentional src-alpha M2s keep full model/TFACTOR alpha and must be left alone.
         void OnM2Batch(const ev::M2BatchDrawArgs& args)
         {
-            // No controlling player => login / character select / loading teardown. Map id alone is
-            // not enough: after logout it can stay non-negative while glue is showing again.
             if (wxl::game::world::ActivePlayerGuid() == 0ull)
                 return;
-
-            // Glue frames do not run world finalize. After logout the player GUID clears, but even
-            // if it lagged a frame this keeps ModelFFX batches from being forced opaque.
             if (!worldDrawArmed_)
                 return;
 
@@ -94,6 +82,11 @@ namespace
                 return;
 
             const unsigned textureFactor = dev.GetRenderState(kTextureFactor);
+            const unsigned tfAlpha = (textureFactor >> 24) & 0xFFu;
+            const float modelAlpha = inst->alphaBase * inst->alphaStage;
+            // No fade in flight: texture alpha on a fully opaque instance (sky, FX, etc.).
+            if (tfAlpha >= 0xFFu && modelAlpha >= kOpaqueModelAlpha)
+                return;
 
             dev.SetRenderState(kTextureFactor, kOpaqueWhite);
             dev.SetRenderState(gx::rs::kAlphaBlend, 0);
