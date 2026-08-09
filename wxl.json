@@ -1,0 +1,33 @@
+{
+  "manifest": 1,
+
+  "extension": {
+    "id": "wxl-no-transparent-characters",
+    "version": "1.0.0",
+    "abi": "1.1",
+    "entry": "wxl-no-transparent-characters.dll",
+    "assets": [],
+    "requires": { "wxl-modern-m2": "*" },
+    "conflicts": [],
+    "hooks": []
+  },
+
+  "deploy": {
+    "mode": "release",
+    "match": "*.dll"
+  },
+
+  "listing": {
+    "title": "No Transparent Characters",
+    "tagline": "Zoom in on your character without the close-camera fade.",
+    "description": "store/description.md",
+    "cover": "store/cover.png",
+    "gallery": [
+      "store/gallery/preview_1.png"
+    ],
+    "categories": ["rendering", "characters"]
+  },
+
+  "license": "GPL-3.0-or-later",
+  "signature": null
+}
