@@ -3,11 +3,11 @@
 
   "extension": {
     "id": "wxl-no-transparent-characters",
-    "version": "1.0.6",
+    "version": "2.0.0",
     "abi": "1.1",
     "entry": "wxl-no-transparent-characters.dll",
     "assets": [],
-    "requires": { "wxl-modern-m2": "*" },
+    "requires": {},
     "conflicts": [],
     "hooks": []
   },

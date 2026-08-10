@@ -1,4 +1,4 @@
-// wxl-no-transparent-characters: neutralize close-camera instance fade on the local player.
+// wxl-no-transparent-characters: revert the client patch that enables the close-camera unit fade.
 // Copyright (C) 2026 WarcraftXL
 //
 // This program is free software: you can redistribute it and/or modify
@@ -10,5 +10,6 @@
 
 struct WXL_Api;
 
-/// Hook M2.SetupMaterial + cache the local player body model. Call after EventScript::Bind.
+/// Restores the stock unit-alpha store, disabling the close-camera fade. Returns false if the
+/// target site does not carry the expected instruction.
 bool InstallNoTransparentCharacters(const WXL_Api* api);

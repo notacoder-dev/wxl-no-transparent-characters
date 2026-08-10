@@ -1,4 +1,4 @@
-// wxl-no-transparent-characters: undo close-camera fade only; keep ghost/stealth/etc.
+// wxl-no-transparent-characters: revert the client patch that enables the close-camera unit fade.
 // Copyright (C) 2026 WarcraftXL
 //
 // This program is free software: you can redistribute it and/or modify
@@ -8,163 +8,78 @@
 
 #include "NoTransparentCharacters.hpp"
 
-#include "game/Unit.hpp"
-#include "game/World.hpp"
-#include "offsets/game/M2.hpp"
-#include "wxl/EventScript.hpp"
 #include "wxl/PluginApi.h"
 
-#include <cmath>
+#include <windows.h>
+
+#include <cstdint>
+#include <cstring>
 
 namespace
 {
-    namespace ev = wxl::events;
-    namespace m2off = wxl::offsets::game::m2;
-    namespace unit = wxl::game::unit;
-    namespace world = wxl::game::world;
+    constexpr const char* kTag = "wxl-no-transparent-characters";
 
-    constexpr unsigned kOwnerFlagDoodad = 0x20u;
-    // Only adjust draws while this close to the camera.
-    constexpr float kCloseCamDistSq = 64.0f; // 8 yd
+    // Unit alpha store inside the per-frame alpha update at 0x00737390. The function ends with three
+    // tails that all compute (requestedAlpha * 255) as a byte; this is the one on the path taken when
+    // the owner checks above it fail. A stock 3.3.5a binary computes the byte there and throws it away,
+    // leaving the unit's alpha byte at +0xCB untouched -- which is why an unpatched client never fades
+    // your character as the camera closes in. This client ships with the store re-enabled, so that path
+    // now commits the fade. Putting the six bytes back to nop restores the stock behaviour exactly,
+    // without touching a single render state, so ghost / stealth / shadowmeld and every other
+    // intentional transparency keep working through their own paths.
+    constexpr uintptr_t kUnitAlphaStore = 0x00737441;
+    constexpr size_t    kPatchSize = 6;
 
-    using SetupMaterialFn = void(__fastcall*)(void* renderCtx, void* edx);
-    SetupMaterialFn g_origSetupMaterial = nullptr;
+    // mov byte ptr [esi+0xCB], dl
+    constexpr uint8_t kEnabled[kPatchSize] = { 0x88, 0x96, 0xCB, 0x00, 0x00, 0x00 };
+    constexpr uint8_t kStock[kPatchSize] = { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 };
 
-    void* g_localRoot = nullptr;
-    // Intentional instance opacity (ghost / stealth / shadowmeld). Updated whenever we are
-    // outside the close-cam band, or when opacity drops without the camera zooming in.
-    float g_baselineInstAlpha = 1.0f;
-    float g_lastDistSq = 1.0e9f;
-
-    void* LocalPlayerBodyModel()
+    bool WriteCode(void* at, const void* bytes, size_t size)
     {
-        const unsigned long long guid = world::ActivePlayerGuid();
-        if (!guid)
-            return nullptr;
-        void* player = world::ResolveObject(guid, world::kTypeMaskPlayer | world::kTypeMaskUnit);
-        if (!player)
-            return nullptr;
-        return unit::Model(player);
-    }
-
-    bool InLocalPlayerTree(const m2off::M2Instance* inst)
-    {
-        if (!inst || !g_localRoot)
+        DWORD prev = 0;
+        if (!VirtualProtect(at, size, PAGE_EXECUTE_READWRITE, &prev))
             return false;
 
-        const m2off::M2Instance* cur = inst;
-        for (int i = 0; i < 32 && cur; ++i)
-        {
-            if (cur == g_localRoot)
-                return true;
-            if (!cur->parent)
-                return false;
-            cur = reinterpret_cast<const m2off::M2Instance*>(static_cast<uintptr_t>(cur->parent));
-        }
-        return false;
+        std::memcpy(at, bytes, size);
+
+        DWORD ignored = 0;
+        VirtualProtect(at, size, prev, &ignored);
+        FlushInstructionCache(GetCurrentProcess(), at, size);
+        return true;
     }
-
-    void RefreshBaseline(const m2off::M2Instance* body)
-    {
-        if (!body)
-            return;
-
-        const float a = body->alphaBase * body->alphaStage;
-        const float d = body->viewDistSq;
-
-        if (d >= kCloseCamDistSq)
-        {
-            // Outside the fix band: current opacity is the intentional baseline
-            // (includes Shadowmeld / stealth / ghost at normal zoom).
-            g_baselineInstAlpha = a;
-        }
-        else if (a + 0.02f < g_baselineInstAlpha && d + 2.0f >= g_lastDistSq)
-        {
-            // Inside the fix band: opacity fell but the camera is not zooming in
-            // (Shadowmeld/stealth activated while already zoomed). Adopt it.
-            g_baselineInstAlpha = a;
-        }
-
-        g_lastDistSq = d;
-    }
-
-    // Scale element alpha by (baseline / currentInstanceAlpha) so only the extra fade from
-    // zooming in is removed. Ghost/stealth baked into the far-camera baseline is preserved.
-    void __fastcall HkSetupMaterial(void* renderCtx, void* edx)
-    {
-        if (renderCtx && g_localRoot)
-        {
-            auto* inst = *reinterpret_cast<m2off::M2Instance**>(
-                static_cast<char*>(renderCtx) + m2off::kOffRenderCtxInstance);
-            char* elem = *reinterpret_cast<char**>(
-                static_cast<char*>(renderCtx) + m2off::kOffRenderCtxElement);
-
-            if (inst && elem
-                && (inst->ownerFlags & kOwnerFlagDoodad) == 0
-                && inst->viewDistSq <= kCloseCamDistSq
-                && InLocalPlayerTree(inst))
-            {
-                const float instA = inst->alphaBase * inst->alphaStage;
-                const float base = g_baselineInstAlpha;
-                if (base > 1e-4f && instA > 1e-4f && instA < base * 0.999f)
-                {
-                    float* elementAlpha = reinterpret_cast<float*>(elem + m2off::kOffElementAlpha);
-                    float restored = *elementAlpha * (base / instA);
-                    if (restored > 1.0f)
-                        restored = 1.0f;
-                    *elementAlpha = restored;
-                }
-            }
-        }
-
-        g_origSetupMaterial(renderCtx, edx);
-    }
-
-    class NoTransparentCharacters final : public wxl::ext::EventScript
-    {
-    public:
-        NoTransparentCharacters()
-        {
-            on<&NoTransparentCharacters::OnUpdate>(ev::Event::OnUpdate);
-            on<&NoTransparentCharacters::OnWorldLeave>(ev::Event::OnWorldLeave);
-        }
-
-    private:
-        void OnUpdate(const ev::UpdateArgs&)
-        {
-            g_localRoot = LocalPlayerBodyModel();
-            if (g_localRoot)
-                RefreshBaseline(static_cast<const m2off::M2Instance*>(g_localRoot));
-        }
-
-        void OnWorldLeave(const ev::WorldLeaveArgs&)
-        {
-            g_localRoot = nullptr;
-            g_baselineInstAlpha = 1.0f;
-            g_lastDistSq = 1.0e9f;
-        }
-    };
 }
 
 bool InstallNoTransparentCharacters(const WXL_Api* api)
 {
-    if (!api || !api->HookAttachByName)
+    if (!api)
         return false;
 
-    static NoTransparentCharacters instance;
-    (void)instance;
+    auto* at = reinterpret_cast<uint8_t*>(kUnitAlphaStore);
 
-    if (!api->HookAttachByName("M2.SetupMaterial",
-                               reinterpret_cast<void*>(&HkSetupMaterial),
-                               reinterpret_cast<void**>(&g_origSetupMaterial),
-                               WXL_HOOK_DEFAULT_PRIORITY))
+    if (std::memcmp(at, kStock, kPatchSize) == 0)
     {
-        api->Log(WXL_LOG_ERROR, "wxl-no-transparent-characters",
-                 "M2.SetupMaterial hook failed");
+        api->Log(WXL_LOG_INFO, kTag, "unit alpha store already stock at %08X, nothing to do",
+                 unsigned(kUnitAlphaStore));
+        return true;
+    }
+
+    // Refuse to write over anything but the exact instruction this targets: on a client that patched
+    // this site differently, blind nops would corrupt an unrelated instruction boundary.
+    if (std::memcmp(at, kEnabled, kPatchSize) != 0)
+    {
+        api->Log(WXL_LOG_ERROR, kTag,
+                 "unexpected bytes at %08X (%02X %02X %02X %02X %02X %02X); refusing to patch",
+                 unsigned(kUnitAlphaStore), at[0], at[1], at[2], at[3], at[4], at[5]);
         return false;
     }
 
-    api->Log(WXL_LOG_INFO, "wxl-no-transparent-characters",
-             "close-cam fade only (preserves far-camera baseline opacity)");
+    if (!WriteCode(at, kStock, kPatchSize))
+    {
+        api->Log(WXL_LOG_ERROR, kTag, "VirtualProtect failed at %08X", unsigned(kUnitAlphaStore));
+        return false;
+    }
+
+    api->Log(WXL_LOG_INFO, kTag, "close-camera unit fade disabled (%08X -> nop)",
+             unsigned(kUnitAlphaStore));
     return true;
 }
